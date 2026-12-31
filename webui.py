@@ -1025,7 +1025,7 @@ def create_ui(config, theme_name="Ocean"):
                 with gr.Group():
                     config_file_input = gr.File(
                         label="Load Config File",
-                        file_types=[".pkl"],
+                        file_types=[".json"],
                         interactive=True
                     )
 
@@ -1093,7 +1093,14 @@ def main():
     config_dict = default_config()
 
     demo = create_ui(config_dict, theme_name=args.theme)
-    demo.launch(server_name=args.ip, server_port=args.port)
+    username = os.getenv("GRADIO_USERNAME", "")
+    password = os.getenv("GRADIO_PASSWORD", "")
+    if bool(username) != bool(password):
+        parser.error("GRADIO_USERNAME and GRADIO_PASSWORD must be set together")
+    if args.ip not in {"127.0.0.1", "localhost", "::1"} and not (username and password):
+        parser.error("authentication is required when binding to a non-loopback address")
+    auth = (username, password) if username else None
+    demo.launch(server_name=args.ip, server_port=args.port, auth=auth)
 
 if __name__ == '__main__':
     main()

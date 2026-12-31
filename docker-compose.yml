@@ -7,10 +7,9 @@ services:
       args:
         TARGETPLATFORM: ${TARGETPLATFORM:-linux/amd64}
     ports:
-      - "7788:7788"  # Gradio default port
-      - "6080:6080"  # noVNC web interface
-      - "5901:5901"  # VNC port
-      - "9222:9222"  # Chrome remote debugging port
+      - "127.0.0.1:7788:7788"  # Gradio is local-only by default
+      - "127.0.0.1:6080:6080"  # local noVNC access only
+      - "127.0.0.1:5901:5901"  # local VNC access only
     environment:
       - OPENAI_ENDPOINT=${OPENAI_ENDPOINT:-https://api.openai.com/v1}
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}
@@ -30,7 +29,9 @@ services:
       - RESOLUTION=${RESOLUTION:-1920x1080x24}
       - RESOLUTION_WIDTH=${RESOLUTION_WIDTH:-1920}
       - RESOLUTION_HEIGHT=${RESOLUTION_HEIGHT:-1080}
-      - VNC_PASSWORD=${VNC_PASSWORD:-vncpassword}
+      - VNC_PASSWORD=${VNC_PASSWORD:?Set VNC_PASSWORD to a strong random value}
+      - GRADIO_USERNAME=${GRADIO_USERNAME:?Set GRADIO_USERNAME}
+      - GRADIO_PASSWORD=${GRADIO_PASSWORD:?Set GRADIO_PASSWORD to a strong random value}
       - CHROME_DEBUGGING_PORT=9222
       - CHROME_DEBUGGING_HOST=localhost
     volumes:

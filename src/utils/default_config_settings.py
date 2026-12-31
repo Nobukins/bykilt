@@ -1,5 +1,5 @@
+import json
 import os
-import pickle
 import uuid
 import gradio as gr
 
@@ -21,7 +21,7 @@ def default_config():
         "use_own_browser": os.getenv("CHROME_PERSISTENT_SESSION", "false").lower() == "true",
         "keep_browser_open": False,
         "headless": False,
-        "disable_security": True,
+        "disable_security": False,
         "enable_recording": True,
         "window_w": 1280,
         "window_h": 1100,
@@ -33,21 +33,38 @@ def default_config():
 
 
 def load_config_from_file(config_file):
-    """Load settings from a UUID.pkl file."""
+    """Load validated settings from a JSON file."""
     try:
-        with open(config_file, 'rb') as f:
-            settings = pickle.load(f)
-        return settings
-    except Exception as e:
-        return f"Error loading configuration: {str(e)}"
+        if os.path.getsize(config_file) > 1024 * 1024:
+            raise ValueError("configuration file exceeds 1 MiB")
+        with open(config_file, "r", encoding="utf-8") as f:
+            settings = json.load(f)
+        if not isinstance(settings, dict):
+            raise ValueError("configuration must be a JSON object")
+
+        defaults = default_config()
+        validated = {}
+        for key, value in settings.items():
+            if key not in defaults or key == "llm_api_key":
+                continue
+            if key == "disable_security" and value:
+                raise ValueError("disable_security cannot be enabled from an imported configuration")
+            expected_type = type(defaults[key])
+            if type(value) is not expected_type:
+                raise ValueError(f"invalid type for {key}")
+            validated[key] = value
+        return validated
+    except (OSError, UnicodeError, json.JSONDecodeError, ValueError) as e:
+        return f"Error loading configuration: {e}"
 
 
 def save_config_to_file(settings, save_dir="./tmp/webui_settings"):
-    """Save the current settings to a UUID.pkl file with a UUID name."""
+    """Save non-secret settings to a UUID-named JSON file."""
     os.makedirs(save_dir, exist_ok=True)
-    config_file = os.path.join(save_dir, f"{uuid.uuid4()}.pkl")
-    with open(config_file, 'wb') as f:
-        pickle.dump(settings, f)
+    config_file = os.path.join(save_dir, f"{uuid.uuid4()}.json")
+    safe_settings = {key: value for key, value in settings.items() if key != "llm_api_key"}
+    with open(config_file, "w", encoding="utf-8") as f:
+        json.dump(safe_settings, f, ensure_ascii=False, indent=2)
     return f"Configuration saved to {config_file}"
 
 
@@ -98,7 +115,7 @@ def update_ui_from_config(config_file):
                 gr.update(value=loaded_config.get("use_own_browser", False)),
                 gr.update(value=loaded_config.get("keep_browser_open", False)),
                 gr.update(value=loaded_config.get("headless", False)),
-                gr.update(value=loaded_config.get("disable_security", True)),
+                gr.update(value=loaded_config.get("disable_security", False)),
                 gr.update(value=loaded_config.get("enable_recording", True)),
                 gr.update(value=loaded_config.get("window_w", 1280)),
                 gr.update(value=loaded_config.get("window_h", 1100)),
