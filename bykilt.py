@@ -9,7 +9,6 @@ import argparse
 import re
 import yaml
 import subprocess
-import requests
 import gradio as gr
 from playwright.async_api import async_playwright
 from browser_use.agent.service import Agent
@@ -25,7 +24,12 @@ from src.browser.custom_context import BrowserContextConfig as CustomBrowserCont
 from src.controller.custom_controller import CustomController
 from gradio.themes import Citrus, Default, Glass, Monochrome, Ocean, Origin, Soft, Base
 from src.utils.default_config_settings import default_config, load_config_from_file, save_config_to_file, save_current_config, update_ui_from_config
-from src.utils.utils import update_model_dropdown, get_latest_files, capture_screenshot
+from src.utils.utils import (
+    capture_screenshot,
+    fetch_public_https_text,
+    get_latest_files,
+    update_model_dropdown,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -37,12 +41,10 @@ _global_agent_state = AgentState()
 
 # llms.txt handling
 def fetch_llms_txt(prompt):
-    url_match = re.search(r'https?://[^\s]+/llms.txt', prompt)
+    url_match = re.search(r'https://[^\s]+/llms.txt', prompt)
     if url_match:
         url = url_match.group(0)
-        response = requests.get(url)
-        response.raise_for_status()
-        return response.text
+        return fetch_public_https_text(url)
     elif os.path.exists('llms.txt'):
         with open('llms.txt', 'r') as file:
             return file.read()
@@ -641,7 +643,7 @@ def create_ui(config, theme_name="Ocean"):
 
             with gr.TabItem("📁 Configuration", id=8):
                 with gr.Group():
-                    config_file_input = gr.File(label="Load Config File", file_types=[".pkl"], interactive=True)
+                    config_file_input = gr.File(label="Load Config File", file_types=[".json"], interactive=True)
                     load_config_button = gr.Button("Load Existing Config From File", variant="primary")
                     save_config_button = gr.Button("Save Current Config", variant="primary")
                     config_status = gr.Textbox(label="Status", lines=2, interactive=False)
@@ -686,7 +688,14 @@ def main():
 
     config_dict = default_config()
     demo = create_ui(config_dict, theme_name=args.theme)
-    demo.launch(server_name=args.ip, server_port=args.port)
+    username = os.getenv("GRADIO_USERNAME", "")
+    password = os.getenv("GRADIO_PASSWORD", "")
+    if bool(username) != bool(password):
+        parser.error("GRADIO_USERNAME and GRADIO_PASSWORD must be set together")
+    if args.ip not in {"127.0.0.1", "localhost", "::1"} and not (username and password):
+        parser.error("authentication is required when binding to a non-loopback address")
+    auth = (username, password) if username else None
+    demo.launch(server_name=args.ip, server_port=args.port, auth=auth)
 
 if __name__ == '__main__':
     main()

@@ -1,9 +1,14 @@
 import base64
+import ipaddress
 import os
+import socket
+import ssl
 import time
 from pathlib import Path
 from typing import Dict, Optional
+from urllib.parse import urljoin, urlsplit
 import requests
+from requests.packages.urllib3 import HTTPSConnectionPool
 
 from langchain_anthropic import ChatAnthropic
 from langchain_mistralai import ChatMistralAI
@@ -24,6 +29,96 @@ PROVIDER_DISPLAY_NAMES = {
     "moonshot": "MoonShot"
 }
 
+DEFAULT_ENDPOINTS = {
+    "anthropic": ("ANTHROPIC_ENDPOINT", "https://api.anthropic.com"),
+    "mistral": ("MISTRAL_ENDPOINT", "https://api.mistral.ai/v1"),
+    "openai": ("OPENAI_ENDPOINT", "https://api.openai.com/v1"),
+    "deepseek": ("DEEPSEEK_ENDPOINT", "https://api.deepseek.com"),
+    "ollama": ("OLLAMA_ENDPOINT", "http://localhost:11434"),
+    "azure_openai": ("AZURE_OPENAI_ENDPOINT", ""),
+    "alibaba": ("ALIBABA_ENDPOINT", "https://dashscope.aliyuncs.com/compatible-mode/v1"),
+}
+
+
+def resolve_base_url(provider: str, requested: str = "") -> str:
+    env_name, default = DEFAULT_ENDPOINTS[provider]
+    configured = os.getenv(env_name, default).strip()
+    requested = (requested or "").strip()
+    if requested and requested.rstrip("/") != configured.rstrip("/"):
+        raise gr.Error(
+            f"Custom {PROVIDER_DISPLAY_NAMES.get(provider, provider)} endpoints are disabled. "
+            f"Set {env_name} before starting the application."
+        )
+    return configured
+
+
+def resolve_public_https_url(url: str):
+    parsed = urlsplit(url)
+    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+        raise ValueError("URL must be HTTPS and must not contain user information")
+
+    try:
+        addresses = socket.getaddrinfo(parsed.hostname, parsed.port or 443, type=socket.SOCK_STREAM)
+    except (OSError, ValueError) as error:
+        raise ValueError("URL hostname could not be resolved") from error
+
+    public_addresses = [
+        address[4][0]
+        for address in addresses
+        if ipaddress.ip_address(address[4][0]).is_global
+    ]
+    if not addresses or len(public_addresses) != len(addresses):
+        raise ValueError("URL must resolve only to public IP addresses")
+    return parsed, public_addresses[0]
+
+
+def validate_public_https_url(url: str) -> None:
+    resolve_public_https_url(url)
+
+
+def fetch_public_https_text(url: str, max_bytes: int = 1024 * 1024) -> str:
+    for _ in range(3):
+        parsed, address = resolve_public_https_url(url)
+        request_path = parsed.path or "/"
+        if parsed.query:
+            request_path += f"?{parsed.query}"
+
+        pool = HTTPSConnectionPool(
+            address,
+            port=parsed.port or 443,
+            ssl_context=ssl.create_default_context(),
+            assert_hostname=parsed.hostname,
+            server_hostname=parsed.hostname,
+        )
+        response = pool.urlopen(
+            "GET",
+            request_path,
+            headers={"Host": parsed.netloc, "Accept": "text/plain"},
+            timeout=10,
+            redirect=False,
+            retries=False,
+            preload_content=False,
+        )
+        try:
+            location = response.headers.get("Location")
+            if response.status in {301, 302, 303, 307, 308} and location:
+                url = urljoin(url, location)
+                continue
+            if not 200 <= response.status < 300:
+                raise ValueError(f"llms.txt request failed with HTTP {response.status}")
+
+            content = bytearray()
+            while chunk := response.read(16384):
+                content.extend(chunk)
+                if len(content) > max_bytes:
+                    raise ValueError("llms.txt exceeds 1 MiB")
+            return content.decode("utf-8")
+        finally:
+            response.close()
+            pool.close()
+    raise ValueError("llms.txt redirected too many times")
+
+
 def get_llm_model(provider: str, **kwargs):
     """
     获取LLM 模型
@@ -39,10 +134,7 @@ def get_llm_model(provider: str, **kwargs):
         kwargs["api_key"] = api_key
 
     if provider == "anthropic":
-        if not kwargs.get("base_url", ""):
-            base_url = "https://api.anthropic.com"
-        else:
-            base_url = kwargs.get("base_url")
+        base_url = resolve_base_url(provider, kwargs.get("base_url", ""))
 
         return ChatAnthropic(
             model_name=kwargs.get("model_name", "claude-3-5-sonnet-20241022"),
@@ -51,10 +143,7 @@ def get_llm_model(provider: str, **kwargs):
             api_key=api_key,
         )
     elif provider == 'mistral':
-        if not kwargs.get("base_url", ""):
-            base_url = os.getenv("MISTRAL_ENDPOINT", "https://api.mistral.ai/v1")
-        else:
-            base_url = kwargs.get("base_url")
+        base_url = resolve_base_url(provider, kwargs.get("base_url", ""))
         if not kwargs.get("api_key", ""):
             api_key = os.getenv("MISTRAL_API_KEY", "")
         else:
@@ -67,10 +156,7 @@ def get_llm_model(provider: str, **kwargs):
             api_key=api_key,
         )
     elif provider == "openai":
-        if not kwargs.get("base_url", ""):
-            base_url = os.getenv("OPENAI_ENDPOINT", "https://api.openai.com/v1")
-        else:
-            base_url = kwargs.get("base_url")
+        base_url = resolve_base_url(provider, kwargs.get("base_url", ""))
 
         return ChatOpenAI(
             model=kwargs.get("model_name", "gpt-4o"),
@@ -79,10 +165,7 @@ def get_llm_model(provider: str, **kwargs):
             api_key=api_key,
         )
     elif provider == "deepseek":
-        if not kwargs.get("base_url", ""):
-            base_url = os.getenv("DEEPSEEK_ENDPOINT", "")
-        else:
-            base_url = kwargs.get("base_url")
+        base_url = resolve_base_url(provider, kwargs.get("base_url", ""))
 
         if kwargs.get("model_name", "deepseek-chat") == "deepseek-reasoner":
             return DeepSeekR1ChatOpenAI(
@@ -105,10 +188,7 @@ def get_llm_model(provider: str, **kwargs):
             google_api_key=api_key,
         )
     elif provider == "ollama":
-        if not kwargs.get("base_url", ""):
-            base_url = os.getenv("OLLAMA_ENDPOINT", "http://localhost:11434")
-        else:
-            base_url = kwargs.get("base_url")
+        base_url = resolve_base_url(provider, kwargs.get("base_url", ""))
 
         if "deepseek-r1" in kwargs.get("model_name", "qwen2.5:7b"):
             return DeepSeekR1ChatOllama(
@@ -126,10 +206,7 @@ def get_llm_model(provider: str, **kwargs):
                 base_url=base_url,
             )
     elif provider == "azure_openai":
-        if not kwargs.get("base_url", ""):
-            base_url = os.getenv("AZURE_OPENAI_ENDPOINT", "")
-        else:
-            base_url = kwargs.get("base_url")
+        base_url = resolve_base_url(provider, kwargs.get("base_url", ""))
         api_version = kwargs.get("api_version", "") or os.getenv("AZURE_OPENAI_API_VERSION", "2025-01-01-preview")
         return AzureChatOpenAI(
             model=kwargs.get("model_name", "gpt-4o"),
@@ -139,10 +216,7 @@ def get_llm_model(provider: str, **kwargs):
             api_key=api_key,
         )
     elif provider == "alibaba":
-        if not kwargs.get("base_url", ""):
-            base_url = os.getenv("ALIBABA_ENDPOINT", "https://dashscope.aliyuncs.com/compatible-mode/v1")
-        else:
-            base_url = kwargs.get("base_url")
+        base_url = resolve_base_url(provider, kwargs.get("base_url", ""))
 
         return ChatOpenAI(
             model=kwargs.get("model_name", "qwen-plus"),
